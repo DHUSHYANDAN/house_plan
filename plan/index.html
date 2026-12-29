@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plot 54 Duplex</title>
+<style>
+:root{--bg:#f4f1ea;--fg:#222;--card:#fff;--line:#ddd;--acc:#c0392b}
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header{display:flex;gap:8px;align-items:center;padding:8px 12px;background:#222;color:#fff;flex-wrap:wrap}
+header h1{font-size:16px;margin:0 10px 0 0}
+header button{background:#444;color:#fff;border:0;padding:7px 12px;border-radius:6px;cursor:pointer}
+header button.on{background:var(--acc)}
+.tab{display:none}.tab.on{display:block}
+#v3{position:relative;height:calc(100vh - 48px);min-height:420px}
+#cv{width:100%;height:100%;display:block;touch-action:none}
+#panel{position:absolute;left:10px;top:10px;background:rgba(255,255,255,.94);padding:10px 12px;border-radius:8px;max-width:260px;box-shadow:0 2px 8px #0003;font-size:13px}
+#panel label{display:block;margin:4px 0}#panel input[type=range]{width:100%}
+#panel button{margin:2px;padding:6px 9px;border:1px solid #bbb;border-radius:5px;background:#fff;cursor:pointer}
+#panel button.big{background:var(--acc);color:#fff;border:0;font-weight:600}
+#hint{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);background:#000b;color:#fff;padding:8px 14px;border-radius:6px;display:none;white-space:nowrap}
+#cross{position:absolute;left:50%;top:50%;width:8px;height:8px;margin:-4px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px #000;display:none}
+.wrap{padding:12px;display:flex;flex-wrap:wrap;gap:16px;justify-content:center}
+.card{background:var(--card);border-radius:8px;padding:10px 12px;box-shadow:0 1px 4px #0002;max-width:100%}
+.card h2{margin:4px 0 8px;font-size:16px}
+svg{max-width:100%;height:auto;display:block}
+table{border-collapse:collapse;font-size:13px}td,th{border:1px solid var(--line);padding:3px 8px;text-align:left}th{background:#f2eee6}
+.num{text-align:right}
+.note{max-width:980px;margin:0 auto 24px;padding:0 12px;line-height:1.55}
+.note li{margin:3px 0}
+</style>
+<script src="house.js"></script>
+<script src="geom.js"></script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<header>
+  <h1>Plot 54 · 2-Storey Duplex · 30'×63'6"</h1>
+  <button data-t="v3" class="on">3D Model</button>
+  <button data-t="v2">Floor Plans</button>
+  <button data-t="vs">Site &amp; Future Space</button>
+</header>
+
+<section id="v3" class="tab on">
+  <canvas id="cv"></canvas>
+  <div id="panel">
+    <button class="big" id="bReel">▶ Reel tour</button>
+    <button id="bFront">Front</button><button id="bTop">Top</button><button id="bBack">Rear</button>
+    <label>Lift first floor ↕ <input type="range" id="lift" min="0" max="30" step="0.5" value="0"></label>
+    <label><input type="checkbox" id="cFF" checked> Show first floor</label>
+    <label><input type="checkbox" id="cRoof"> Roof slab + parapet</label>
+    <label><input type="checkbox" id="cLow"> Cut walls at 4 ft (see inside)</label>
+    <label><input type="checkbox" id="cFurn" checked> Furniture</label>
+    <label><input type="checkbox" id="cSite" checked> Surroundings</label>
+    <label><input type="checkbox" id="cLab" checked> Labels</label>
+    <div style="margin-top:6px"><b>Walk inside:</b><br>
+      <button id="wGF">Ground floor</button><button id="wFF">First floor</button></div>
+  </div>
+  <div id="cross"></div>
+  <div id="hint">W A S D move · mouse look · Shift run · 1 = Ground · 2 = First · Esc exit</div>
+</section>
+
+<section id="v2" class="tab">
+  <div class="wrap" id="plans"></div>
+  <div class="wrap"><div class="card" id="tbl"></div></div>
+</section>
+
+<section id="vs" class="tab">
+  <div class="wrap"><div class="card" id="site"></div><div class="card" id="openTbl"></div></div>
+  <div class="note" id="notes"></div>
+</section>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+const H = window.HOUSE, G = window.GEOM, B = H.building, W = H.wall, P = H.plot, fi = G.fi, COL = H.colors;
+const FZ = {}; H.floors.forEach(f => FZ[f.id] = f.z);
+const HH = W.h - W.slab;                       // clear wall height 9'6"
+const sq = v => Math.round(v) + ' sq ft';
+const $ = id => document.getElementById(id);
+
+/* ---------------- tabs ---------------- */
+document.querySelectorAll('header button[data-t]').forEach(b => b.onclick = () => {
+  document.querySelectorAll('header button[data-t]').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.id === b.dataset.t));
+  if (b.dataset.t === 'v3') resize();
+});
+
+/* ---------------- 3D setup ---------------- */
+const cv = $('cv');
+const R3 = new THREE.WebGLRenderer({ canvas: cv, antialias: true });
+R3.setPixelRatio(Math.min(2, devicePixelRatio)); R3.shadowMap.enabled = true; R3.shadowMap.type = THREE.PCFSoftShadowMap;
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0xcfe6f5);
+const cam = new THREE.PerspectiveCamera(50, 1, 0.3, 3000);
+const orbit = new OrbitControls(cam, cv); orbit.enableDamping = true; orbit.maxPolarAngle = Math.PI * 0.495;
+const plc = new PointerLockControls(cam, document.body);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a7d6a, 1.15));
+const sun = new THREE.DirectionalLight(0xffffff, 1.7);
+sun.position.set(-50, 120, 40); sun.target.position.set(15, 0, -32); sun.castShadow = true;
+Object.assign(sun.shadow.camera, { left: -80, right: 80, top: 80, bottom: -80, far: 400 });
+sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0005; scene.add(sun, sun.target);
+
+const MC = {};
+const mat = (c, o = {}) => { const k = c + JSON.stringify(o); return MC[k] || (MC[k] = new THREE.MeshStandardMaterial({ color: c, roughness: .85, ...o })); };
+const WALL = mat('#f6f2ea'), GLASS = mat('#8fc3e6', { transparent: true, opacity: .35, roughness: .1 }), RAIL = mat('#5c6670', { transparent: true, opacity: .6, metalness: .4 }), SLAB = mat('#cfc9bf'), COLM = mat('#e9e2d4');
+// box in PLAN coords: x across, y depth (front=0), z up.  World: X=x, Y=z, Z=-y
+function box(p, x1, x2, y1, y2, z1, z2, m, sh = true) {
+  const me = new THREE.Mesh(new THREE.BoxGeometry(Math.abs(x2 - x1), Math.abs(z2 - z1), Math.abs(y2 - y1)), m);
+  me.position.set((x1 + x2) / 2, (z1 + z2) / 2, -(y1 + y2) / 2);
+  if (sh) { me.castShadow = true; me.receiveShadow = true; } p.add(me); return me;
+}
+function tex(lines, w = 512, h = 256, bg = null) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d');
+  if (bg) { x.fillStyle = bg; x.beginPath(); x.roundRect(4, 4, w - 8, h - 8, 18); x.fill(); }
+  x.fillStyle = '#1d1d1d'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  const n = lines.length, lh = h / (n + 0.6);
+  lines.forEach((t, i) => { x.font = (i ? '500 ' : 'bold ') + Math.round(lh * (i ? .62 : .78)) + 'px system-ui,sans-serif'; x.fillText(t, w / 2, h / 2 + (i - (n - 1) / 2) * lh, w - 16); });
+  const T = new THREE.CanvasTexture(c); T.anisotropy = 8; T.colorSpace = THREE.SRGBColorSpace; return T;
+}
+let labels = [];
+function floorLabel(p, lines, cx, cy, z, wid) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(wid, wid / 2), new THREE.MeshBasicMaterial({ map: tex(lines), transparent: true, depthWrite: false }));
+  m.rotation.x = -Math.PI / 2; m.position.set(cx, z + 0.07, -cy); m.renderOrder = 2; p.add(m); labels.push(m);
+}
+function sprite(p, lines, x, y, z, w = 16) {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex(lines, 640, 72 * lines.length + 40, 'rgba(255,255,255,.9)'), depthTest: false }));
+  s.scale.set(w, w * (72 * lines.length + 40) / 640, 1); s.position.set(x, z, -y); s.renderOrder = 20; p.add(s); labels.push(s); return s;
+}
+
+const S = { ff: true, roof: false, low: false, furn: true, site: true, lab: true, lift: 0 };
+let gGF, gFF, gRoof, gSite, gFurn = [], blockers = [];
+const OX = B.x, OY = B.y;
+
+function buildFloor(f, g) {
+  const z0 = FZ[f], hE = S.low ? 4 : HH;
+  if (f === 'GF') box(g, OX, OX + B.w, OY, OY + B.d, 0, z0 - 0.05, mat('#b9b2a5'));          // plinth
+  H.rooms.filter(r => r.f === f).forEach(r => {
+    const x1 = OX + r.x, x2 = x1 + r.w, y1 = OY + r.y, y2 = y1 + r.d;
+    if (f === 'FF' && r.t === 'shaft') return;
+    if (f === 'FF' && r.t === 'stair') { const c = G.clearBox(H, r), mid = (c.x1 + c.x2) / 2;   // top landing over start of flight 1
+      box(g, OX + mid, OX + c.x2, OY + c.y1, OY + c.y1 + 3.5, z0 - W.slab, z0, mat(COL.stair)); return; }
+    if (f === 'FF') box(g, x1, x2, y1, y2, z0 - W.slab, z0 - 0.05, SLAB);
+    box(g, x1, x2, y1, y2, z0 - 0.05, z0, mat(COL[r.t] || '#ddd'));
+  });
+  H.rooms.filter(r => r.f === f && r.t !== 'stair').forEach(r => {
+    const c = G.clear(H, r);
+    floorLabel(g, [r.n, r.t === 'shaft' ? 'open to sky' : fi(c.w) + ' × ' + fi(c.d)], OX + r.x + r.w / 2, OY + r.y + r.d / 2, z0, Math.max(3.2, Math.min(r.w - 0.8, (r.d - 0.8) * 2, 9)));
+  });
+  G.walls(H, f).forEach(s => {
+    const op = s.op;
+    const pc = (z1, z2, m, tt = s.t) => {
+      z2 = Math.min(z2, hE); if (z2 <= z1) return;
+      const x1 = s.o === 'h' ? s.a : s.cc - tt / 2, x2 = s.o === 'h' ? s.b : s.cc + tt / 2;
+      const y1 = s.o === 'h' ? s.cc - tt / 2 : s.a, y2 = s.o === 'h' ? s.cc + tt / 2 : s.b;
+      box(g, OX + x1, OX + x2, OY + y1, OY + y2, z0 + z1, z0 + z2, m);
+      if (z1 === 0 && z2 > 2 && m !== GLASS) blockers.push({ f, x1: OX + x1, x2: OX + x2, y1: OY + y1, y2: OY + y2 });
+    };
+    switch (s.k) {
+      case 'wall': pc(0, HH, WALL); break;
+      case 'door': pc(W.lintel, HH, WALL); break;
+      case 'open': if (!(op && op.full)) pc(W.lintel, HH, WALL); break;
+      case 'win': pc(0, W.sill, WALL); pc(W.lintel, HH, WALL); pc(W.sill, W.lintel, GLASS, 0.1); break;
+      case 'vent': pc(0, 6, WALL); pc(7, HH, WALL); pc(6, 7, GLASS, 0.1); break;
+      case 'rail': pc(0, 3.5, RAIL, 0.2); break;
+    }
+    if (s.k === 'open' && op && op.full && f === 'GF') {           // columns carrying first floor at open porch
+      [s.a, s.b].forEach(v => { const cx = s.o === 'h' ? v : s.cc, cy = s.o === 'h' ? s.cc : v;
+        const x = Math.min(Math.max(cx, 0.375), B.w - 0.375), y = Math.min(Math.max(cy, 0.375), B.d - 0.375);
+        box(g, OX + x - 0.375, OX + x + 0.375, OY + y - 0.375, OY + y + 0.375, z0, z0 + Math.min(HH, hE), COLM); });
+    }
+  });
+  H.furn.filter(o => o.f === f).forEach(o => {
+    const x1 = OX + o.x, x2 = x1 + o.w, y1 = OY + o.y, y2 = y1 + o.d, gg = new THREE.Group(); g.add(gg); gFurn.push(gg);
+    if (o.t === 'car') { box(gg, x1, x2, y1, y2, z0 + .7, z0 + 2.9, mat('#b03a2e', { roughness: .4 })); box(gg, x1 + .4, x2 - .4, y1 + 4, y2 - 3.5, z0 + 2.9, z0 + o.h, mat('#2d3640', { roughness: .3 }));
+      [[x1, y1 + 2.5], [x2, y1 + 2.5], [x1, y2 - 2.5], [x2, y2 - 2.5]].forEach(([wx, wy]) => box(gg, wx - .35, wx + .35, wy - 1.1, wy + 1.1, z0, z0 + 1.6, mat('#111'))); }
+    else if (o.t === 'bed') { box(gg, x1, x2, y1, y2, z0, z0 + 1.2, mat('#8d6e63')); box(gg, x1 + .15, x2 - .15, y1 + .15, y2 - .15, z0 + 1.2, z0 + o.h, mat('#fbfbfb')); }
+    else box(gg, x1, x2, y1, y2, z0, z0 + o.h, mat({ sofa: '#7a5c3e', tv: '#2b2b2b', table: '#a1887f', wardrobe: '#a0785a', counter: '#707070', shelf: '#d4a017' }[o.t] || '#999'));
+  });
+}
+
+function buildStair(g) {
+  const r = H.rooms.find(r => r.f === 'GF' && r.t === 'stair'); if (!r) return;
+  const c = G.clearBox(H, r), z0 = FZ.GF, n = H.stair.risers, rise = (FZ.FF - FZ.GF) / n, tr = H.stair.tread, mid = (c.x1 + c.x2) / 2, half = n / 2 - 1;
+  const M = mat('#9e9e9e'), X = v => OX + v, Y = v => OY + v;
+  for (let i = 0; i < half; i++) box(g, X(mid), X(c.x2), Y(c.y1 + i * tr), Y(c.y1 + (i + 1) * tr), z0, z0 + (i + 1) * rise, M);
+  box(g, X(c.x1), X(c.x2), Y(c.y1 + half * tr), Y(c.y2), z0, z0 + (half + 1) * rise, M);
+  for (let j = 0; j < half; j++) box(g, X(c.x1), X(mid), Y(c.y1 + (half - 1 - j) * tr), Y(c.y1 + (half - j) * tr), z0, z0 + (half + 2 + j) * rise, M);
+  box(g, X(mid - .1), X(mid + .1), Y(c.y1), Y(c.y1 + half * tr), z0, z0 + n * rise * .6, RAIL);
+  floorLabel(g, ['Staircase', 'dog-leg, 18 risers'], X(mid), Y(c.y1 + half * tr + 2), z0 + (half + 1) * rise, 6);
+}
+
+function buildRoof(g) {
+  const z = FZ.FF + HH, rr = H.rooms.filter(r => r.f === 'FF' && r.t !== 'shaft' && r.t !== 'balcony');
+  rr.forEach(r => box(g, OX + r.x, OX + r.x + r.w, OY + r.y, OY + r.y + r.d, z, z + W.slab, SLAB));
+  const y0 = Math.min(...rr.map(r => r.y)), t = W.ext, zt = z + W.slab, zp = zt + W.parapet, M = mat('#e8e1d3');
+  box(g, OX, OX + B.w, OY + y0, OY + y0 + t, zt, zp, M); box(g, OX, OX + B.w, OY + B.d - t, OY + B.d, zt, zp, M);
+  box(g, OX, OX + t, OY + y0, OY + B.d, zt, zp, M); box(g, OX + B.w - t, OX + B.w, OY + y0, OY + B.d, zt, zp, M);
+}
+
+function buildSite(g) {
+  box(g, 0, P.w, 0, P.d, -0.05, 0.02, mat('#e6dbc0'), false).receiveShadow = true;
+  box(g, -150, 180, -H.road.w, 0, -0.05, 0.04, mat('#55585c'), false).receiveShadow = true;
+  for (let x = -140; x < 170; x += 12) box(g, x, x + 6, -H.road.w / 2 - .25, -H.road.w / 2 + .25, 0.04, 0.06, mat('#eeeeee'), false);
+  box(g, -150, 180, -H.road.w - 70, -H.road.w, -0.05, 0.02, mat('#c9c2ad'), false);
+  sprite(g, ["30' ROAD (front)"], P.w / 2, -H.road.w / 2, 3, 18);
+  sprite(g, ['Plots across the road'], P.w / 2, -H.road.w - 20, 3, 16);
+  H.site.neighbors.forEach(nb => {
+    box(g, nb.x + .3, nb.x + nb.w - .3, 0, nb.d, -0.05, 0.015, mat('#d9cfb6'), false);
+    if (nb.house) { box(g, nb.x + 3.25, nb.x + nb.w - 3.25, 5, 45, 0, 21, mat('#9a9a9a', { transparent: true, opacity: .35, depthWrite: false }));
+      sprite(g, [nb.n, 'G+1 (assumed)'], nb.x + nb.w / 2, 25, 26, 16); }
+  });
+  const rd = Math.max(P.d, ...H.site.neighbors.map(n => n.d));
+  box(g, -150, 180, rd, rd + H.site.rear.d, -0.05, 0.03, mat('#cdb98e'), false);
+  sprite(g, [H.site.rear.n], P.w / 2, rd + H.site.rear.d / 2, 3, 20);
+  const CW = mat('#b8ad98'), ch = 4.5, t = 0.375, Z = H.zone, pk = H.rooms.find(r => r.id === 'park');   // compound walls on boundary
+  box(g, -t / 2, t / 2, 0, P.d, 0, ch, CW); box(g, P.w - t / 2, P.w + t / 2, 0, P.d, 0, ch, CW); box(g, 0, P.w, P.d - t / 2, P.d + t / 2, 0, ch, CW);
+  box(g, 0, P.w, Z - t / 2, Z + t / 2, 0, ch, CW);                           // divider: house zone | future zone
+  const md = H.openings.find(o => o.n === 'Main door'), mx1 = B.x + md.a - 0.5, mx2 = B.x + md.b + 0.5;
+  box(g, B.x + pk.x + pk.w, mx1, -t / 2, t / 2, 0, ch, CW); box(g, mx2, P.w, -t / 2, t / 2, 0, ch, CW);   // front wall, 2 gates
+  sprite(g, [`Car gate ${fi(pk.w)}`], B.x + pk.w / 2, -1, 7, 9); sprite(g, ['Gate + steps'], (mx1 + mx2) / 2, -1, 7, 7);
+  const SM = mat('#cbbfa8'), nst = Math.round(FZ.GF / 0.5);                   // entrance steps (6" risers, 1' treads)
+  for (let i = 0; i < nst; i++) box(g, mx1, mx2, B.y - nst + i, B.y, 0, (i + 1) * FZ.GF / nst, SM);
+  const rl = B.y - 0.3, ramp = new THREE.Mesh(new THREE.BoxGeometry(pk.w, 0.25, Math.hypot(rl, FZ.GF)), SM);   // car ramp
+  ramp.position.set(B.x + pk.w / 2, FZ.GF / 2, -(0.3 + B.y) / 2); ramp.rotation.x = Math.atan2(FZ.GF, rl); ramp.receiveShadow = true; g.add(ramp);
+  sprite(g, ['Car ramp'], B.x + pk.w / 2, 2.5, 3.5, 6);
+  const F = H.future;
+  box(g, F.x, F.x + F.w, F.y, F.y + F.d, 0.02, 0.3, mat('#43a047', { transparent: true, opacity: .45 }), false);
+  box(g, F.x, F.x + F.w, F.y, F.y + F.d, 0.3, 20, mat('#43a047', { transparent: true, opacity: .12, depthWrite: false }), false);
+  sprite(g, ['FUTURE LAND block', `${fi(F.w)} × ${fi(F.d)} = ${sq(F.w * F.d)}`, 'house / rental / other · 5" gap all round'], F.x + F.w / 2, F.y + F.d / 2, 24, 20);
+  sprite(g, [`Front open ${fi(B.y)} · sides & rear ${fi(B.x)}`], P.w / 2 + 12, -3, 4.5, 12);
+  sprite(g, ['Plot 54 – YOUR HOUSE', `${fi(B.w)} × ${fi(B.d)} = ${sq(B.w * B.d)}/floor`], P.w / 2, B.y + B.d / 2, 31, 18);
+  sprite(g, ['N ↑ NORTH'], P.w + 12, P.d - 4, 4, 9); sprite(g, ['SOUTH · road'], P.w + 14, -6, 4, 9);
+  sprite(g, ['WEST'], -6, P.d / 2 + 18, 4, 6); sprite(g, ['EAST'], P.w + 6, P.d / 2 + 18, 4, 6);
+}
+
+const ground = new THREE.Group(); scene.add(ground);
+box(ground, -400, 400, -300, 400, -0.6, -0.1, mat('#a9b994'), false).receiveShadow = true;
+
+function build() {
+  [gGF, gFF, gSite].forEach(g => g && scene.remove(g));
+  labels = []; blockers = []; gFurn = [];
+  gGF = new THREE.Group(); gFF = new THREE.Group(); gRoof = new THREE.Group(); gSite = new THREE.Group();
+  buildFloor('GF', gGF); buildStair(gGF); buildFloor('FF', gFF); buildRoof(gRoof); gFF.add(gRoof); buildSite(gSite);
+  scene.add(gGF, gFF, gSite); apply();
+}
+function apply() {
+  gFF.visible = S.ff; gFF.position.y = S.lift; gRoof.visible = S.roof; gSite.visible = S.site;
+  labels.forEach(l => l.visible = S.lab); gFurn.forEach(f => f.visible = S.furn);
+  $('lift').value = S.lift; $('cFF').checked = S.ff; $('cRoof').checked = S.roof; $('cLow').checked = S.low; $('cSite').checked = S.site; $('cLab').checked = S.lab; $('cFurn').checked = S.furn;
+}
+$('lift').oninput = e => { S.lift = +e.target.value; apply(); };
+[['cFF', 'ff'], ['cRoof', 'roof'], ['cSite', 'site'], ['cLab', 'lab'], ['cFurn', 'furn']].forEach(([id, k]) => $(id).onchange = e => { S[k] = e.target.checked; apply(); });
+$('cLow').onchange = e => { S.low = e.target.checked; build(); };
+
+const CX = OX + B.w / 2, CZ = -(OY + B.d / 2);
+const view = (x, y, z) => { reel = null; cam.position.set(x, y, z); orbit.target.set(CX, 8, CZ); orbit.update(); };
+$('bFront').onclick = () => view(CX + 25, 32, CZ + 85);
+$('bTop').onclick = () => view(CX, 120, CZ + 0.1);
+$('bBack').onclick = () => view(CX - 25, 40, CZ - 80);
+
+/* reel: first floor floats above, then drops onto ground floor while camera circles */
+let reel = null;
+$('bReel').onclick = () => { S.roof = false; S.ff = true; S.low = false; build(); reel = { t0: performance.now() }; };
+
+/* walk mode */
+let walkF = null; const keys = {};
+function walk(f) {
+  Object.assign(S, { lift: 0, ff: true, roof: true, low: false }); build(); reel = null;
+  const r = H.rooms.find(r => r.f === f && (r.id === 'hall' || r.id === 'lounge'));
+  walkF = f; cam.position.set(OX + r.x + r.w / 2, FZ[f] + 5.25, -(OY + r.y + r.d / 2)); cam.lookAt(cam.position.x, FZ[f] + 5, cam.position.z + 10);
+  plc.lock();
+}
+$('wGF').onclick = () => walk('GF'); $('wFF').onclick = () => walk('FF');
+plc.addEventListener('lock', () => { orbit.enabled = false; $('hint').style.display = 'block'; $('cross').style.display = 'block'; $('panel').style.display = 'none'; });
+plc.addEventListener('unlock', () => { orbit.enabled = true; walkF = null; $('hint').style.display = 'none'; $('cross').style.display = 'none'; $('panel').style.display = 'block'; view(CX + 25, 32, CZ + 85); });
+addEventListener('keydown', e => { keys[e.code] = true; if (walkF && (e.code === 'Digit1' || e.code === 'Digit2')) { walkF = e.code === 'Digit1' ? 'GF' : 'FF'; cam.position.y = FZ[walkF] + 5.25; } });
+addEventListener('keyup', e => keys[e.code] = false);
+function tryMove(dx, dz) {
+  const x = cam.position.x + dx, y = -(cam.position.z + dz), r = 0.75;
+  if (blockers.some(b => b.f === walkF && x > b.x1 - r && x < b.x2 + r && y > b.y1 - r && y < b.y2 + r)) return;
+  cam.position.x += dx; cam.position.z += dz;
+}
+
+function resize() { const r = cv.parentElement.getBoundingClientRect(); if (!r.width) return; R3.setSize(r.width, r.height, false); cam.aspect = r.width / r.height; cam.updateProjectionMatrix(); }
+addEventListener('resize', resize);
+
+const clock = new THREE.Clock(), fw = new THREE.Vector3(), rt = new THREE.Vector3(), mv = new THREE.Vector3();
+function loop() {
+  const dt = Math.min(clock.getDelta(), .05);
+  if (reel) {
+    const t = (performance.now() - reel.t0) / 9000;
+    if (t >= 1) { reel = null; S.lift = 0; }
+    else {
+      const e = Math.min(1, Math.max(0, (t - .3) / .45)), s = e * e * (3 - 2 * e);
+      S.lift = 28 * (1 - s);
+      const a = -0.9 + t * 2.2, d = 90 - 25 * t;
+      cam.position.set(CX + Math.sin(a) * d, 60 - 28 * t, CZ + Math.cos(a) * d); orbit.target.set(CX, 8 + S.lift * .4, CZ);
+    }
+    apply();
+  }
+  if (plc.isLocked) {
+    cam.getWorldDirection(fw); fw.y = 0; fw.normalize(); rt.crossVectors(fw, cam.up).normalize(); mv.set(0, 0, 0);
+    if (keys.KeyW || keys.ArrowUp) mv.add(fw); if (keys.KeyS || keys.ArrowDown) mv.sub(fw);
+    if (keys.KeyD || keys.ArrowRight) mv.add(rt); if (keys.KeyA || keys.ArrowLeft) mv.sub(rt);
+    if (mv.lengthSq()) { mv.normalize().multiplyScalar((keys.ShiftLeft || keys.ShiftRight ? 14 : 6) * dt); tryMove(mv.x, 0); tryMove(0, mv.z); }
+  } else orbit.update();
+  R3.render(scene, cam); requestAnimationFrame(loop);
+}
+build(); resize(); view(CX + 25, 32, CZ + 85); loop();
+if (location.hash) document.querySelector('header button[data-t="' + location.hash.slice(1) + '"]')?.click(); else setTimeout(() => $('bReel').click(), 600);
+
+/* ---------------- 2D floor plans ---------------- */
+const RANK = { bath: 5, pooja: 4, dress: 4, utility: 3, bed: 2, kitchen: 1, balcony: -1, park: -1 };
+function planSVG(f) {
+  const s = 14, m = 5, D = B.d, X = x => (m + x) * s, Y = y => (m + D - y) * s;
+  const rect = (x1, y1, x2, y2, a) => `<rect x="${X(Math.min(x1, x2))}" y="${Y(Math.max(y1, y2))}" width="${Math.abs(x2 - x1) * s}" height="${Math.abs(y2 - y1) * s}" ${a}/>`;
+  const line = (x1, y1, x2, y2, a) => `<line x1="${X(x1)}" y1="${Y(y1)}" x2="${X(x2)}" y2="${Y(y2)}" ${a}/>`;
+  let o = '';
+  const R = H.rooms.filter(r => r.f === f);
+  R.forEach(r => o += rect(r.x, r.y, r.x + r.w, r.y + r.d, `fill="${COL[r.t]}"`));
+  const st = R.find(r => r.t === 'stair');
+  if (st) { const c = G.clearBox(H, st), tr = H.stair.tread, half = H.stair.risers / 2 - 1, mid = (c.x1 + c.x2) / 2;
+    for (let i = 0; i <= half; i++) o += line(c.x1, c.y1 + i * tr, c.x2, c.y1 + i * tr, 'stroke="#777"');
+    o += line(mid, c.y1, mid, c.y1 + half * tr, 'stroke="#555" stroke-width="2"');
+    o += `<text x="${X(f === 'GF' ? (mid + c.x2) / 2 : (c.x1 + mid) / 2)}" y="${Y(c.y1 + 1.2)}" font-size="11" text-anchor="middle" font-weight="700">${f === 'GF' ? 'UP ↑' : 'DN ↓'}</text>`; }
+  R.filter(r => r.t === 'shaft').forEach(r => o += line(r.x, r.y, r.x + r.w, r.y + r.d, 'stroke="#5a7d50"') + line(r.x, r.y + r.d, r.x + r.w, r.y, 'stroke="#5a7d50"'));
+  G.walls(H, f).forEach(sg => {
+    const x1 = sg.o === 'h' ? sg.a : sg.cc - sg.t / 2, x2 = sg.o === 'h' ? sg.b : sg.cc + sg.t / 2, y1 = sg.o === 'h' ? sg.cc - sg.t / 2 : sg.a, y2 = sg.o === 'h' ? sg.cc + sg.t / 2 : sg.b;
+    if (sg.k === 'wall') o += rect(x1, y1, x2, y2, 'fill="#2a2a2a"');
+    else if (sg.k === 'win') o += rect(x1, y1, x2, y2, 'fill="#fff" stroke="#2a2a2a" stroke-width="1"') + (sg.o === 'h' ? line(sg.a, sg.cc, sg.b, sg.cc, 'stroke="#2b7bbf" stroke-width="1.5"') : line(sg.cc, sg.a, sg.cc, sg.b, 'stroke="#2b7bbf" stroke-width="1.5"'));
+    else if (sg.k === 'vent') o += rect(x1, y1, x2, y2, 'fill="#9cc3dd" stroke="#2a2a2a" stroke-width="1"');
+    else if (sg.k === 'rail') o += rect(x1, y1, x2, y2, 'fill="none" stroke="#444" stroke-dasharray="4 2"');
+    else if (sg.k === 'open') o += rect(x1, y1, x2, y2, 'fill="none" stroke="#999" stroke-dasharray="2 3"');
+    else if (sg.k === 'door') {
+      const op = sg.op, L = sg.b - sg.a, ra = RANK[sg.A ? sg.A.t : ''] ?? (sg.A ? 0 : -9), rb = RANK[sg.B ? sg.B.t : ''] ?? (sg.B ? 0 : -9);
+      const sw = op.sw || (rb >= ra ? 1 : -1);
+      const hp = sg.o === 'h' ? [sg.a, sg.c] : [sg.c, sg.a], le = sg.o === 'h' ? [sg.a, sg.c + sw * L] : [sg.c + sw * L, sg.a], cl = sg.o === 'h' ? [sg.b, sg.c] : [sg.c, sg.b];
+      const [h1, h2] = [X(hp[0]), Y(hp[1])], [l1, l2] = [X(le[0]), Y(le[1])], [c1, c2] = [X(cl[0]), Y(cl[1])];
+      const sweep = ((l1 - h1) * (c2 - h2) - (l2 - h2) * (c1 - h1)) > 0 ? 1 : 0;
+      o += `<path d="M${h1} ${h2}L${l1} ${l2}A${L * s} ${L * s} 0 0 ${sweep} ${c1} ${c2}" fill="none" stroke="#b5651d" stroke-width="1.3"/>`;
+    }
+  });
+  H.furn.filter(o2 => o2.f === f).forEach(u => o += rect(u.x, u.y, u.x + u.w, u.y + u.d, 'fill="#0000" stroke="#8a7a6a" stroke-width=".8" stroke-dasharray="3 2"'));
+  R.forEach(r => {
+    if (r.t === 'stair') return;
+    const c = G.clear(H, r), cx = X(r.x + r.w / 2), cy = Y(r.y + r.d / 2), fs = Math.min(12, r.w * s / 8.5);
+    const t2 = r.t === 'shaft' ? 'open to sky' : `${fi(c.w)} × ${fi(c.d)}`;
+    o += `<text x="${cx}" y="${cy - fs * .3}" font-size="${fs}" text-anchor="middle" font-weight="700">${r.n}</text>`;
+    o += `<text x="${cx}" y="${cy + fs * .95}" font-size="${fs * .85}" text-anchor="middle">${t2}</text>`;
+  });
+  // overall dimensions
+  const yb = -2.2, xr = B.w + 2.2;
+  o += line(0, yb, B.w, yb, 'stroke="#c0392b"') + line(0, yb - .6, 0, yb + .6, 'stroke="#c0392b"') + line(B.w, yb - .6, B.w, yb + .6, 'stroke="#c0392b"');
+  o += `<text x="${X(B.w / 2)}" y="${Y(yb) + 15}" font-size="12" text-anchor="middle" fill="#c0392b">${fi(B.w)}</text>`;
+  o += line(xr, 0, xr, B.d, 'stroke="#c0392b"') + line(xr - .6, 0, xr + .6, 0, 'stroke="#c0392b"') + line(xr - .6, B.d, xr + .6, B.d, 'stroke="#c0392b"');
+  o += `<text x="${X(xr) + 6}" y="${Y(B.d / 2)}" font-size="12" fill="#c0392b" transform="rotate(90 ${X(xr) + 6} ${Y(B.d / 2)})" text-anchor="middle">${fi(B.d)}</text>`;
+  o += `<text x="${X(B.w / 2)}" y="${Y(-4.3)}" font-size="12" text-anchor="middle" font-weight="700">▼ FRONT (SOUTH) · 30' ROAD</text>`;
+  o += `<text x="${X(B.w / 2)}" y="${Y(B.d + 3)}" font-size="11" text-anchor="middle">REAR (NORTH) · future land</text>`;
+  return `<svg viewBox="0 0 ${(B.w + 2 * m) * s} ${(D + 2 * m) * s}" width="${(B.w + 2 * m) * s}" font-family="system-ui,sans-serif">${o}</svg>`;
+}
+$('plans').innerHTML = H.floors.map(F => `<div class="card"><h2>${F.name} · ${sq(B.w * B.d)}</h2>${planSVG(F.id)}</div>`).join('') +
+  `<div class="card" style="max-width:260px"><h2>Legend</h2><p>■ Black = 9" outer / 4½" inner wall<br><span style="color:#2b7bbf">━</span> Window (3' sill, 7' lintel)<br><span style="color:#b5651d">◜</span> Door swing<br>┅ Grey dashed = open arch<br>┅ Dark dashed = railing<br>▧ Light blue = ventilator<br>✕ Green = ventilation shaft (open to sky)<br>Dashed boxes = furniture</p><p>Sizes shown are <b>clear inside sizes</b> (wall to wall).</p></div>`;
+$('tbl').innerHTML = '<h2>Room schedule (clear sizes)</h2><table><tr><th>Floor</th><th>Room</th><th>Size</th><th class="num">Area</th></tr>' +
+  H.rooms.map(r => { const c = G.clear(H, r); return `<tr><td>${r.f}</td><td>${r.n}</td><td>${fi(c.w)} × ${fi(c.d)}</td><td class="num">${sq(c.a)}</td></tr>`; }).join('') +
+  `<tr><th colspan="3">Built-up per floor (outer wall to outer wall)</th><th class="num">${sq(B.w * B.d)}</th></tr><tr><th colspan="3">Total built-up (2 floors)</th><th class="num">${sq(B.w * B.d * H.floors.length)}</th></tr></table>`;
+
+/* ---------------- site plan ---------------- */
+(function site() {
+  const s = 8, x0 = -14, x1 = P.w + 14, yTop = P.d + H.site.rear.d + 2, yBot = -H.road.w - 2, X = x => (x - x0) * s, Y = y => (yTop - y) * s;
+  const rect = (a, b, c, d, at) => `<rect x="${X(Math.min(a, c))}" y="${Y(Math.max(b, d))}" width="${Math.abs(c - a) * s}" height="${Math.abs(d - b) * s}" ${at}/>`;
+  const txt = (x, y, t, fs = 11, at = '') => `<text x="${X(x)}" y="${Y(y)}" font-size="${fs}" text-anchor="middle" ${at}>${t}</text>`;
+  let o = rect(x0, yBot, x1, yTop, 'fill="#a9b994"');
+  o += rect(x0, -H.road.w, x1, 0, 'fill="#55585c"') + txt(P.w / 2, -H.road.w / 2 - 1, "30' ROAD", 16, 'fill="#fff" font-weight="700"');
+  const rd = Math.max(P.d, ...H.site.neighbors.map(n => n.d));
+  o += rect(x0, rd, x1, rd + H.site.rear.d, 'fill="#cdb98e"') + txt(P.w / 2, rd + H.site.rear.d / 2 - 1, H.site.rear.n, 11);
+  H.site.neighbors.forEach(nb => { o += rect(nb.x, 0, nb.x + nb.w, nb.d, 'fill="#d9cfb6" stroke="#8a7f69"');
+    if (nb.house) o += rect(nb.x + 3.25, 5, nb.x + nb.w - 3.25, 45, 'fill="#a3a3a3"');
+    const cx = nb.x < 0 ? Math.max(nb.x + nb.w / 2, x0 + 7) : Math.min(nb.x + nb.w / 2, x1 - 7);
+    o += txt(cx, 26, nb.n.split(' – ')[0], 11, 'font-weight="700"') + txt(cx, 23.5, 'neighbour', 10); });
+  o += rect(0, 0, P.w, P.d, 'fill="#efe6cf" stroke="#c0392b" stroke-width="2"');
+  o += `<line x1="${X(0)}" y1="${Y(H.zone)}" x2="${X(P.w)}" y2="${Y(H.zone)}" stroke="#7a5a3a" stroke-width="3"/>`;
+  const F = H.future, pk = H.rooms.find(r => r.id === 'park');
+  o += rect(F.x, F.y, F.x + F.w, F.y + F.d, 'fill="#43a047" fill-opacity=".45" stroke="#2e7d32" stroke-dasharray="5 3"');
+  o += txt(P.w / 2, F.y + F.d / 2 + 2, 'FUTURE LAND', 12, 'font-weight="700"') + txt(P.w / 2, F.y + F.d / 2 - .5, `${fi(F.w)} × ${fi(F.d)} = ${sq(F.w * F.d)}`, 10) + txt(P.w / 2, F.y + F.d / 2 - 3, 'house / rental / other', 10);
+  o += rect(B.x, B.y, B.x + B.w, B.y + B.d, 'fill="#f3c98b" stroke="#333" stroke-width="2"');
+  o += txt(P.w / 2 + 5, B.y + B.d / 2 + 2, 'HOUSE (G+1)', 13, 'font-weight="700"') + txt(P.w / 2 + 5, B.y + B.d / 2 - 1, `${fi(B.w)} × ${fi(B.d)}`, 11) + txt(P.w / 2 + 5, B.y + B.d / 2 - 3.5, `${sq(B.w * B.d)} / floor`, 11);
+  o += rect(B.x + pk.x, B.y + pk.y, B.x + pk.x + pk.w, B.y + pk.y + pk.d, 'fill="#bdbdbd" stroke="#333"') + txt(B.x + pk.w / 2, B.y + pk.d / 2, 'CAR', 10, 'font-weight="700"');
+  o += txt(P.w / 2, H.zone + .7, `divider wall · ${fi(B.x)} gap each side`, 8);
+  o += txt(P.w / 2 + 5, B.y / 2 - .6, `front open ${fi(B.y)} · steps + car ramp`, 9);
+  o += txt(P.w / 2, -1.8, `Plot 54 · ${fi(P.w)} × ${fi(P.d)} = ${sq(P.w * P.d)} · sides/rear gap ${fi(B.x)}`, 10, 'fill="#fff"');
+  o += `<g transform="translate(${X(x1 - 5)} ${Y(P.d - 5)})"><circle r="22" fill="#fff" stroke="#333"/><path d="M0 -18 L6 4 L0 0 L-6 4Z" fill="#c0392b"/><text y="-26" font-size="12" text-anchor="middle" font-weight="700">N</text><text y="36" font-size="10" text-anchor="middle">S</text><text x="-31" y="4" font-size="10" text-anchor="middle">W</text><text x="31" y="4" font-size="10" text-anchor="middle">E</text></g>`;
+  $('site').innerHTML = `<h2>Site layout &amp; surroundings</h2><svg viewBox="0 0 ${(x1 - x0) * s} ${(yTop - yBot) * s}" width="${(x1 - x0) * s}" font-family="system-ui,sans-serif">${o}</svg>`;
+  const zH = P.w * H.zone, zF = P.w * P.d - zH;
+  $('openTbl').innerHTML = `<h2>Land use</h2><table>
+  <tr><th>Item</th><th class="num">sq ft</th></tr>
+  <tr><td>Plot 54 (30' × 63'6")</td><td class="num">${(P.w * P.d).toFixed(0)}</td></tr>
+  <tr><th colspan="2">House zone – front (${fi(P.w)} × ${fi(H.zone)} = ${zH.toFixed(0)})</th></tr>
+  <tr><td>House footprint (each floor)</td><td class="num">${(B.w * B.d).toFixed(0)}</td></tr>
+  <tr><td>Gap around house (${fi(B.y)} all round)</td><td class="num">${(zH - B.w * B.d).toFixed(0)}</td></tr>
+  <tr><th colspan="2">Future zone – rear (${fi(P.w)} × ${fi(P.d - H.zone)} = ${zF.toFixed(0)})</th></tr>
+  <tr><td>Future block (house / other)</td><td class="num">${(F.w * F.d).toFixed(0)}</td></tr>
+  <tr><td>Gap around future block</td><td class="num">${(zF - F.w * F.d).toFixed(0)}</td></tr>
+  <tr><th>Built-up now (G+1)</th><th class="num">${(B.w * B.d * 2).toFixed(0)}</th></tr>
+  </table>`;
+})();
+
+$('notes').innerHTML = `<h2>Notes &amp; assumptions (to confirm later)</h2><ul>
+<li><b>DTCP:</b> front open space is now ${fi(H.setback.front)} (the DTCP front setback). Sides and rear are still ${fi(H.setback.left)}. Ask a licensed engineer whether DTCP also needs side/rear setbacks for this 30' plot. If it does, the house width must reduce.</li>
+<li><b>Main door:</b> on the south front wall (Vastu-good south pada, east of centre), with ${Math.round(FZ.GF / 0.5)} steps and a pedestrian gate in the 5' front space.</li>
+<li><b>Road facing:</b> ${H.facing}. Vastu: kitchen SE ✓, open court NE ✓ (light + Vastu), stair W ✓, pooja on the east ✓, SW heavy at first floor (Bedroom 1 above parking) ✓.</li>
+<li><b>Future land:</b> ${sq(F_area())} block at the rear (north) with its own divider wall (smaller than 900 because 5' went to the front). ⚠️ It has no separate path from the road, so it can be reached only through the house. If you plan a separate rental there later, it needs a side passage.</li>
+<li><b>Ventilation:</b> the NE <b>open court</b> (open to sky) gives light and air to both bedrooms, the common bath (GF) and Bath 2 (FF). Front rooms get south windows.</li>
+<li><b>Car parking:</b> clear 9'8" × 13'8" under the roof, plus the 5' front space = room for cars up to about 18' (Innova fits). A car ramp in the front space climbs the 1'6" plinth.</li>
+<li><b>Structure:</b> RCC frame, 9" outer and 4½" inner brick walls, 10' floor-to-floor, 1'6" plinth. Columns, beams and footings must be designed by a structural engineer.</li>
+<li>North boundary strip (145/2 / 146/2 on the layout): its exact use must be checked on site.</li></ul>`;
+function F_area() { return H.future.w * H.future.d; }
+</script>
+</body>
+</html>
